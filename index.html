@@ -76,6 +76,25 @@ table.list td.num{text-align:right;font-variant-numeric:tabular-nums;white-space
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#22303a;color:#fff;padding:12px 18px;border-radius:10px;z-index:200;display:none;max-width:90vw}
 .checkrow{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:15px}
 .checkrow input{width:22px;height:22px}
+.hero{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:14px;margin:4px 0 14px}
+.htile{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;background:#fff;border:1px solid var(--line);border-radius:16px;padding:20px 20px 18px;min-height:170px;cursor:pointer;font:inherit;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.htile:hover:not(:disabled){border-color:#9fcbe3;box-shadow:0 2px 8px rgba(20,120,168,.12)}
+.htile .hicon{color:var(--blue);margin-bottom:4px}
+.htile .htitle{font-size:21px;font-weight:600}
+.htile .hsub{font-size:15px;color:var(--mute);line-height:1.35}
+.htile.main{background:var(--blue);border-color:var(--blue);color:#fff}
+.htile.main .hicon,.htile.main .hsub{color:rgba(255,255,255,.9)}
+.htile.main:hover:not(:disabled){box-shadow:0 3px 12px rgba(20,120,168,.35)}
+.htile:disabled{opacity:.5;cursor:default}
+.htile .bar{display:block;width:100%;height:8px;border-radius:4px;background:rgba(255,255,255,.3);overflow:hidden;margin-top:4px}
+.htile .bar span{display:block;height:100%;background:#fff;border-radius:4px}
+.statusline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:15px;color:var(--mute);padding:4px 4px 14px}
+.statusline .sep{opacity:.5}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block}
+.dot.gruen{background:var(--ok)} .dot.gelb{background:#e7a400} .dot.grau{background:#b8c1c8}
+details.settings summary{cursor:pointer;font-weight:600}
+details.settings h3{margin:16px 0 8px}
+@media (max-width:820px){ .hero{grid-template-columns:1fr} .htile{min-height:0} }
 .grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 12px}
 .grid4 .field{margin:6px 0}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}

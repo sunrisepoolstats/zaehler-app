@@ -28,7 +28,13 @@ Den Inhalt dieses Pakets in einen festen Ordner kopieren, z.B. `Dokumente\Zaehle
 2. **Excel einlesen** und die Datei auswählen.
 3. Beim Speichern landet die Datei im Download-Ordner. Die alte Datei damit ersetzen.
 
-## 4. Rundgang
+## 4. Übersicht
+- **Neuer Rundgang / Rundgang fortsetzen**: zeigt die nächste Soll-Ablesung (1.3.–31.10. halbmonatlich, sonst monatlich) bzw. den Fortschritt des offenen Rundgangs.
+- **Auswertung** und **Verlauf und PDF** (mit E-Mail und PDF des letzten Rundgangs).
+- Statuszeile: Anzahl Zähler, Ordner, letzte Sicherung. Grün = alles gesichert, gelb = letzter Rundgang noch nicht im Excel.
+- **Daten und Einstellungen** (zugeklappt): Excel einlesen und speichern, Ordner, E-Mail-Empfänger, Daten löschen. Hinweise, die eine Aktion verlangen (Excel im Ordner neuer, nicht gesichert), erscheinen oben mit eigenem Knopf.
+
+## 4b. Rundgang
 1. **Neuer Rundgang**: Art wählen (Halbmonatlich, Monatlich, Zwischenablesung), Datum und Kürzel. Die App schlägt die Periode vor und weist darauf hin, wenn das Datum mehr als 2 Tage vom Soll abweicht.
 2. Block für Block ablesen: Kasse, Familienbad, Restaurant/KB, Tribüne, Betriebsgebäude, Diverse. Jede Eingabe wird sofort auf dem Gerät gespeichert. Mit «Enter» geht es zum nächsten Zähler.
 3. **Abschluss**: Die App zeigt fehlende und auffällige Werte. «Abschliessen» muss noch einmal bestätigt werden. Danach speichert die App die Excel-Datei und das PDF. Erst dann ist der Rundgang gesichert.

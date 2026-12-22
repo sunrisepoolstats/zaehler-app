@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const STORE_KEY = 'zaehlererfassung_gstjakob_v1';
 const FILE_NAME = 'Zaehler_GstJakob.xlsx';
 const MONTHS = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
@@ -473,54 +473,101 @@ function render() { ({ home: viewHome, start: viewStart, round: viewRound, close
 function go(view, extra) { Object.assign(UI, { view }, extra || {}); render(); }
 $('#btnHome').onclick = () => go('home');
 
+/* ---------- Übersicht */
+const ICON = {
+  meter: '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 12l4-3"/><rect x="8" y="14.5" width="8" height="3" rx="1"/><path d="M7 7.5h.01M17 7.5h.01M12 5.5h.01"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><rect x="6" y="11" width="3" height="7" rx="1"/><rect x="11" y="6" width="3" height="12" rx="1"/><rect x="16" y="13" width="3" height="5" rx="1"/></svg>',
+  doc: '<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>'
+};
+/** nächste Soll-Ablesung nach dem gewählten Rhythmus, die noch keinen Rundgang hat */
+function nextReading() {
+  const t = todayISO(); const [y, m] = t.split('-').map(Number);
+  const art = m >= 3 && m <= 10 ? 'Halbmonatlich' : 'Monatlich';   // Rhythmus: 1.3.–31.10. halbmonatlich, sonst monatlich
+  const done = new Set(Object.values(S.rundgaenge).filter(r => r.art === art || r.art === 'Halbmonatlich' || r.art === 'Monatlich').map(r => r.periode));
+  const c = [];
+  for (let off = -1; off <= 2; off++) {
+    let mm = m + off, yy = y; if (mm < 1) { mm += 12; yy--; } if (mm > 12) { mm -= 12; yy++; }
+    if (art === 'Halbmonatlich') c.push({ label: `Mitte ${MONTHS[mm - 1]} ${yy}`, soll: `${yy}-${pad(mm)}-15` });
+    c.push({ label: `Ende ${MONTHS[mm - 1]} ${yy}`, soll: `${yy}-${pad(mm)}-${pad(lastDay(yy, mm))}` });
+  }
+  return { art, next: c.find(x => !done.has(x.label) && daysBetween(x.soll, t) <= DATE_TOL) };
+}
+function teaser() {
+  try {
+    if (typeof value !== 'function' || !meter('AW-01')) return '';
+    SEG_CACHE = new Map();
+    const ys = [...new Set(S.ablesungen.filter(r => r.stand != null && r.datum.slice(5, 7) >= '03' && r.datum.slice(5, 7) <= '10').map(r => Number(r.datum.slice(0, 4))))].sort((a, b) => b - a);
+    for (const y of ys) { const r = value('AW-01', dayNo(`${y}-03-01`), dayNo(`${y}-11-01`)); if (r.v != null) return `Netzwasser Saison ${y}: ${fmtAuto(r.v)} m³`; }
+  } catch (e) { console.warn(e); }
+  return 'Verbrauch nach Ansicht, Zeitraum und Zähler';
+}
+
 async function viewHome() {
   setHeader('Zählererfassung Gartenbad St. Jakob', false);
   const app = $('#app'); const rg = openRound(); const nRead = readMeters().length;
-  const last = Object.values(S.rundgaenge).filter(r => r.status === 'abgeschlossen').sort((a, b) => a.datum < b.datum ? 1 : -1)[0];
+  const closed = Object.values(S.rundgaenge).filter(r => r.status === 'abgeschlossen' && !String(r.art).startsWith('Import') && r.art !== 'Startstand')
+    .sort((a, b) => ((a.abgeschlossen || a.datum) < (b.abgeschlossen || b.datum) ? 1 : -1));
+  const last = closed[0];
   const unsaved = last && last.abgeschlossen && (!S.file.lastSaved || S.file.lastSaved < last.abgeschlossen);
   const dirH = HAS_FS ? await idbGet('dir') : null;
+  const nr = nextReading(); const p = rg ? roundProgress(rg) : null;
+  const hasData = S.konfig.length > 0;
   app.innerHTML = `
-    ${!S.konfig.length ? `<div class="banner info"><b>Erster Start:</b> Bitte zuerst die Excel-Datei «${FILE_NAME}» einlesen. ${HAS_FS ? 'Unter Windows am besten den Ordner wählen, in dem sie liegt.' : ''}</div>` : ''}
+    ${!hasData ? `<div class="banner info"><b>Erster Start:</b> Bitte zuerst die Excel-Datei «${FILE_NAME}» einlesen. ${HAS_FS ? 'Unter Windows den Ordner wählen, in dem sie liegt.' : ''}
+      <div class="row" style="margin-top:8px">${HAS_FS ? '<button class="small primary" id="bFirstDir">Ordner wählen</button>' : ''}<button class="small" id="bFirstImp">Excel-Datei einlesen</button></div></div>` : ''}
     ${unsaved ? `<div class="banner warn"><b>Nicht gesichert:</b> Der letzte Rundgang ist noch nicht im Excel gespeichert. <button class="small" id="bSaveNow">Jetzt speichern</button></div>` : ''}
     <div id="newerBanner"></div>
-    ${rg ? `<div class="card"><h2 style="margin-top:0">Offener Rundgang</h2><p>${esc(rg.art)} · ${esc(rg.periode)} · ${isoToCH(rg.datum)} · ${esc(rg.kuerzel)}</p>
-      <p class="muted">${(p => `${p.done} von ${p.total} erfasst`)(roundProgress(rg))}</p>
-      <button class="primary big" id="bCont">Rundgang fortsetzen</button></div>`
-      : `<button class="primary big" id="bNew" ${S.konfig.length ? '' : 'disabled'}>Neuer Rundgang</button>`}
-    <div class="grid2" style="margin-top:12px">
-      <div class="card"><h3 style="margin-top:0">Zählerliste</h3>
-        <p>${nRead} Zähler zum Ablesen${calcMeters().length ? `, ${calcMeters().length} berechnet` : ''}</p>
-        <p class="muted small">${S.file.konfigImport ? 'Zuletzt eingelesen: ' + esc(S.file.konfigImport) : 'Noch nicht eingelesen'}</p></div>
-      <div class="card"><h3 style="margin-top:0">Excel-Datei</h3>
-        ${HAS_FS ? `<p>${dirH ? 'Ordner: <b>' + esc(dirH.name) + '</b>' : 'Kein Ordner verbunden'}</p>` : '<p>Datei-Modus (Einlesen per Auswahl, Speichern als Download)</p>'}
-        <p class="muted small">${S.file.lastSaved ? 'Zuletzt gespeichert: ' + esc(S.file.lastSaved) : 'Noch nie gespeichert'}</p></div>
-    </div>
-    <div class="row" style="margin-top:4px">
-      ${HAS_FS ? `<button id="bDir">${dirH ? 'Ordner wechseln' : 'Ordner wählen'}</button>` : ''}
-      ${HAS_FS && dirH ? '<button id="bImpDir">Excel aus Ordner einlesen</button>' : ''}
-      <button id="bImp">${HAS_FS ? 'Andere Excel-Datei einlesen' : 'Excel einlesen'}</button>
-      <button id="bSave" ${S.konfig.length ? '' : 'disabled'}>Excel speichern</button>
-      <button id="bHist" ${Object.keys(S.rundgaenge).length ? '' : 'disabled'}>Verlauf und PDF</button>
-      <button id="bAn" ${S.ablesungen.length ? '' : 'disabled'}>Auswertung</button>
-    </div>
-    <details class="card" style="margin-top:18px"><summary>Weitere Funktionen</summary>
-      <div class="field" style="margin-top:10px"><span>E-Mail-Empfänger nach dem Abschluss (mehrere mit Komma)</span><input type="text" id="fMailHome" value="${esc(S.settings.mailTo)}" inputmode="email" autocomplete="off"></div>
-      <div class="row" style="margin-top:10px">
-        ${HAS_FS && dirH ? '<button id="bDirOff" class="small">Ordner trennen</button>' : ''}
-        <button id="bWipe" class="small danger">Daten auf diesem Gerät löschen</button>
+    <div class="hero">
+      <button class="htile main" id="bMain" ${hasData ? '' : 'disabled'}>
+        <span class="hicon">${ICON.meter}</span>
+        <span class="htitle">${rg ? 'Rundgang fortsetzen' : 'Neuer Rundgang'}</span>
+        ${rg ? `<span class="hsub">${esc(rg.periode)} · ${esc(rg.kuerzel)}</span>
+          <span class="bar"><span style="width:${Math.round(100 * p.done / Math.max(p.total, 1))}%"></span></span><span class="hsub">${p.done} von ${p.total} erfasst</span>`
+          : `<span class="hsub">${nr.next ? `Nächste Ablesung: ${esc(nr.next.label.replace(/ \d{4}$/, ''))} (${isoToCH(nr.next.soll).slice(0, 6)}) · ${esc(nr.art)}` : esc(nr.art)}</span>`}
+      </button>
+      <button class="htile" id="bAn" ${S.ablesungen.length ? '' : 'disabled'}>
+        <span class="hicon">${ICON.chart}</span><span class="htitle">Auswertung</span><span class="hsub">${esc(teaser())}</span>
+      </button>
+      <div class="htile" id="tHist" role="button" tabindex="0">
+        <span class="hicon">${ICON.doc}</span><span class="htitle">Verlauf und PDF</span>
+        <span class="hsub">${last ? `Letzter Rundgang: ${esc(last.periode)}<br>${isoToCH(last.datum)} · ${esc(last.kuerzel || '')}` : 'Noch kein Rundgang abgeschlossen'}</span>
+        ${last ? '<span class="row" style="margin-top:8px"><button class="small" id="bLastMail">E-Mail</button><button class="small" id="bLastPdf">PDF</button></span>' : ''}
       </div>
-      <p class="muted small">Version ${APP_VERSION}. Die Ablesungen sind nur auf diesem Gerät gespeichert, bis sie ins Excel gespeichert werden.</p>
+    </div>
+    <div class="statusline">
+      <span class="dot ${!hasData ? 'grau' : unsaved ? 'gelb' : 'gruen'}"></span>
+      <span>${nRead} Zähler</span><span class="sep">·</span>
+      <span>${HAS_FS ? (dirH ? 'Ordner ' + esc(dirH.name) : 'kein Ordner verbunden') : 'Datei-Modus'}</span><span class="sep">·</span>
+      <span>${S.file.lastSaved ? 'gesichert ' + esc(isoToCH(S.file.lastSaved.slice(0, 10)).slice(0, 6) + ' ' + S.file.lastSaved.slice(11, 16)) : 'noch nicht gesichert'}</span>
+    </div>
+    <details class="card settings"><summary>Daten und Einstellungen</summary>
+      <h3>Excel-Datei</h3>
+      <div class="row">
+        ${HAS_FS && dirH ? '<button id="bImpDir">Excel aus Ordner einlesen</button>' : ''}
+        <button id="bImp">${HAS_FS ? 'Andere Excel-Datei einlesen' : 'Excel einlesen'}</button>
+        <button id="bSave" ${hasData ? '' : 'disabled'}>Excel speichern</button>
+      </div>
+      <p class="small muted">Zählerliste: ${S.file.konfigImport ? 'eingelesen ' + esc(S.file.konfigImport) : 'noch nicht eingelesen'} · Excel: ${S.file.lastSaved ? 'gespeichert ' + esc(S.file.lastSaved) : 'noch nie gespeichert'}</p>
+      ${HAS_FS ? `<h3>Ordner</h3><div class="row"><button id="bDir">${dirH ? 'Ordner wechseln' : 'Ordner wählen'}</button>${dirH ? '<button id="bDirOff">Ordner trennen</button>' : ''}</div>` : ''}
+      <h3>E-Mail</h3>
+      <div class="field"><span>Empfänger nach dem Abschluss (mehrere mit Komma)</span><input type="text" id="fMailHome" value="${esc(S.settings.mailTo)}" inputmode="email" autocomplete="off"></div>
+      <h3>Gerät</h3>
+      <button id="bWipe" class="small danger">Daten auf diesem Gerät löschen</button>
+      <p class="small muted">Version ${APP_VERSION}. Die Ablesungen sind nur auf diesem Gerät gespeichert, bis sie ins Excel gespeichert werden.</p>
     </details>`;
   const on = (id, fn) => { const e = $('#' + id); if (e) e.onclick = fn; };
-  on('bNew', () => go('start'));
-  on('bCont', () => go('round', { rid: rg.id, block: null }));
-  on('bDir', async () => { if (await chooseDir()) { render(); if (confirm('Excel-Datei aus diesem Ordner jetzt einlesen?')) doImport(true); } });
+  on('bMain', () => rg ? go('round', { rid: rg.id, block: null }) : go('start'));
+  on('bAn', () => go('analysis'));
+  const th = $('#tHist'); th.onclick = e => { if (e.target.closest('button')) return; if (Object.keys(S.rundgaenge).length) go('history'); };
+  th.onkeydown = e => { if (e.key === 'Enter') th.click(); };
+  on('bLastMail', () => sendMail(last.id));
+  on('bLastPdf', () => savePdf(last.id));
+  const dirFlow = async () => { if (await chooseDir()) { render(); if (confirm('Excel-Datei aus diesem Ordner jetzt einlesen?')) doImport(true); } };
+  on('bDir', dirFlow); on('bFirstDir', dirFlow);
   on('bImpDir', () => doImport(true));
-  on('bImp', () => doImport(false));
+  on('bImp', () => doImport(false)); on('bFirstImp', () => doImport(false));
   on('bSave', async () => { await saveExcel(); render(); });
   on('bSaveNow', async () => { await saveExcel(); render(); });
-  on('bHist', () => go('history'));
-  on('bAn', () => go('analysis'));
   on('bDirOff', async () => { await idbDel('dir'); render(); });
   const mh = $('#fMailHome'); if (mh) mh.onchange = () => { S.settings.mailTo = mh.value.trim(); saveState(); toast('Empfänger gespeichert.'); };
   on('bWipe', async () => {
@@ -528,11 +575,10 @@ async function viewHome() {
     if (!confirm('Wirklich löschen?')) return;
     localStorage.removeItem(STORE_KEY); S = blankState(); render();
   });
-  // Ist die Excel-Datei im Ordner neuer als der letzte Stand der App?
   if (dirH) {
     try {
-      const p = await dirH.queryPermission({ mode: 'readwrite' });
-      if (p === 'granted') {
+      const perm = await dirH.queryPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
         const f = await (await dirH.getFileHandle(FILE_NAME)).getFile();
         if (f.lastModified > (S.file.lastModified || 0) + 2000) {
           $('#newerBanner').innerHTML = `<div class="banner warn">Die Excel-Datei im Ordner wurde seit dem letzten Einlesen oder Speichern geändert (${new Date(f.lastModified).toLocaleString('de-CH')}). <button class="small" id="bImpNew">Jetzt einlesen</button></div>`;
