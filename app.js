@@ -5,13 +5,13 @@
  */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.2.0';
 const STORE_KEY = 'zaehlererfassung_gstjakob_v1';
 const FILE_NAME = 'Zaehler_GstJakob.xlsx';
 const MONTHS = ['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember'];
 const MON3 = ['Jan','Feb','Mrz','Apr','Mai','Jun','Jul','Aug','Sep','Okt','Nov','Dez'];
 const KONFIG_COLS = ['ID','Aktiv','Block','Position','Standort','Bezeichnung','Zaehlernummer','Medium','Einheit','Faktor',
-  'Einheit_Verbrauch','Vorkomma','Nachkomma','Format_geprueft','Art','Formel','Im_Total','Hinweis'];
+  'Einheit_Verbrauch','Vorkomma','Nachkomma','Format_geprueft','Art','Formel','Im_Total','Im_Protokoll','Hinweis'];
 const ABL_COLS = ['Rundgang','Art','Periode','Datum','Zeit','ID','Block','Bezeichnung','Zaehlernummer','Stand','Status',
   'Wechsel_Endstand_alt','Wechsel_Anfangsstand_neu','Tage','Verbrauch_roh','Faktor','Verbrauch','Einheit',
   'Verbrauch_pro_Tag','Pruefung','Meldung','Bemerkung','Kuerzel','Erfasst'];
@@ -25,7 +25,7 @@ let UI = { view: 'home', rid: null, block: null };
 
 function blankState() {
   return { version: 1, konfig: [], richtwerte: {}, info: null, ablesungen: [], rundgaenge: {},
-    settings: { kuerzel: '', lastArt: 'Halbmonatlich' }, file: { lastSaved: null, lastModified: 0, konfigImport: null } };
+    settings: { kuerzel: '', lastArt: 'Halbmonatlich', mailTo: '' }, file: { lastSaved: null, lastModified: 0, konfigImport: null } };
 }
 function loadState() {
   try { const s = JSON.parse(localStorage.getItem(STORE_KEY)); if (s && s.version === 1) return Object.assign(blankState(), s); }
@@ -87,7 +87,8 @@ function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.s
 /* ------------------------------------------------------------------ Konfig */
 function activeMeters() { return S.konfig.filter(k => String(k.Aktiv).toLowerCase() !== 'nein').sort((a, b) => a.Position - b.Position); }
 function readMeters() { return activeMeters().filter(k => k.Art !== 'berechnet'); }
-function calcMeters() { return activeMeters().filter(k => k.Art === 'berechnet'); }
+function calcMeters() { return activeMeters().filter(k => k.Art === 'berechnet' && k.Im_Protokoll === 'ja'); }
+function allCalcMeters() { return activeMeters().filter(k => k.Art === 'berechnet'); }
 function meter(id) { return S.konfig.find(k => k.ID === id); }
 function blocksOf(list) { const b = []; list.forEach(k => { if (!b.includes(k.Block)) b.push(k.Block); }); return b; }
 function formatHint(k) {
@@ -207,14 +208,27 @@ function roundProgress(rg) {
 }
 
 /* ------------------------------------------------------------------ Berechnete Zähler */
-function calcValue(k, rid) {
-  const toks = String(k.Formel || '').trim().split(/\s+/); if (!toks[0]) return null;
-  let sign = 1, sum = 0;
-  for (const t of toks) {
+/** Formel in Koeffizienten der abgelesenen Zähler auflösen (rekursiv) */
+function expand(id, depth = 0) {
+  const k = meter(id); if (!k || depth > 20) return null;
+  if (k.Art !== 'berechnet') return new Map([[id, 1]]);
+  const out = new Map(); let sign = 1;
+  for (const t of String(k.Formel || '').trim().split(/\s+/)) {
+    if (!t) continue;
     if (t === '+') { sign = 1; continue; } if (t === '-' || t === '−') { sign = -1; continue; }
-    const mk = meter(t); const row = rowOf(rid, t); if (!mk || !row) return null;
-    const c = consumption(row, prevReading(t, rid, row.datum)); if (!c) return null;
-    sum += sign * c.raw * (num(mk.Faktor) || 1); sign = 1;
+    const sub = expand(t, depth + 1); if (!sub) return null;
+    sub.forEach((c, i) => out.set(i, (out.get(i) || 0) + sign * c)); sign = 1;
+  }
+  return out;
+}
+function calcValue(k, rid) {
+  const ex = expand(k.ID); if (!ex || !ex.size) return null;
+  let sum = 0;
+  for (const [id, c] of ex) {
+    if (!c) continue;
+    const row = rowOf(rid, id); if (!row) return null;
+    const cons = consumption(row, prevReading(id, rid, row.datum)); if (!cons) return null;
+    sum += c * cons.raw * (num(meter(id).Faktor) || 1);
   }
   return sum;
 }
@@ -232,6 +246,7 @@ function readWorkbook(buf) {
       k.Art = String(k.Art || 'ablesen').trim().toLowerCase() === 'berechnet' ? 'berechnet' : 'ablesen';
       k.Aktiv = String(k.Aktiv || 'ja').trim().toLowerCase() === 'nein' ? 'nein' : 'ja';
       k.Zaehlernummer = String(k.Zaehlernummer); k.Block = String(k.Block || 'Ohne Block');
+      k.Im_Protokoll = String(k.Im_Protokoll || 'nein').trim().toLowerCase() === 'ja' ? 'ja' : 'nein';
       return k;
     });
   const ids = new Set(); const dup = [];
@@ -240,6 +255,13 @@ function readWorkbook(buf) {
   konfig.filter(k => k.Art === 'berechnet').forEach(k => String(k.Formel).split(/\s+/).forEach(t => {
     if (t && !['+', '-', '−'].includes(t) && !ids.has(t)) throw new Error(`Formel von ${k.ID} nennt unbekannte ID ${t}.`);
   }));
+  const byId = new Map(konfig.map(k => [k.ID, k]));
+  const visit = (id, path) => {
+    const k = byId.get(id); if (!k || k.Art !== 'berechnet') return;
+    if (path.includes(id)) throw new Error('Formeln verweisen im Kreis: ' + path.concat(id).join(' → '));
+    String(k.Formel).split(/\s+/).filter(t => t && !['+', '-', '−'].includes(t)).forEach(t => visit(t, path.concat(id)));
+  };
+  konfig.forEach(k => visit(k.ID, []));
   const richtwerte = {};
   if (wb.Sheets.Richtwerte) XLSX.utils.sheet_to_json(wb.Sheets.Richtwerte, { defval: '' }).forEach(r => {
     if (!r.ID) return; richtwerte[String(r.ID).trim()] = MON3.map(m => num(r[m]));
@@ -306,7 +328,7 @@ function buildWorkbook() {
   const wsI = XLSX.utils.aoa_to_sheet(info); wsI['!cols'] = [{ wch: 14 }, { wch: 120 }]; XLSX.utils.book_append_sheet(wb, wsI, 'Info');
   const kRows = [KONFIG_COLS].concat(S.konfig.slice().sort((a, b) => a.Position - b.Position).map(k => KONFIG_COLS.map(c => k[c] === '' ? null : k[c])));
   const wsK = XLSX.utils.aoa_to_sheet(kRows);
-  wsK['!cols'] = [8, 7, 16, 9, 34, 60, 18, 13, 8, 7, 10, 9, 10, 10, 10, 24, 10, 36].map(w => ({ wch: w }));
+  wsK['!cols'] = [8, 7, 16, 9, 34, 60, 18, 13, 8, 7, 10, 9, 10, 10, 10, 40, 10, 11, 40].map(w => ({ wch: w }));
   wsK['!autofilter'] = { ref: wsK['!ref'] }; XLSX.utils.book_append_sheet(wb, wsK, 'Konfig');
   const rRows = [['ID', 'Bezeichnung', 'Einheit'].concat(MON3)];
   S.konfig.slice().sort((a, b) => a.Position - b.Position).forEach(k => { const rw = S.richtwerte[k.ID]; if (rw) rRows.push([k.ID, k.Bezeichnung, k.Einheit].concat(rw.map(v => v == null ? null : v))); });
@@ -320,7 +342,7 @@ function buildWorkbook() {
       r.stand, r.status, r.wechselAlt, r.wechselNeu, c ? c.days : null, c ? round(c.raw, 3) : null, f, c ? round(c.raw * f, 3) : null,
       k.Einheit_Verbrauch || '', c ? round(c.rate * f, 3) : null, r.pruefung, r.meldung, r.bemerkung, r.kuerzel, r.erfasst]);
   });
-  Object.values(S.rundgaenge).filter(rg => rg.status === 'abgeschlossen' && rg.art !== 'Startstand' && rg.art !== 'Import').forEach(rg => {
+  Object.values(S.rundgaenge).filter(rg => rg.status === 'abgeschlossen' && rg.art !== 'Startstand' && !String(rg.art).startsWith('Import')).forEach(rg => {
     calcMeters().forEach(k => {
       const v = calcValue(k, rg.id); if (v == null) return;
       aRows.push([rg.id, rg.art, rg.periode, cellDate(rg.datum), '', k.ID, k.Block, k.Bezeichnung, '', null, 'berechnet', null, null, null, null, 1, round(v, 3), k.Einheit_Verbrauch, null, '', 'Formel: ' + k.Formel, '', '', '']);
@@ -447,7 +469,7 @@ function modal(html) {
 
 /* ------------------------------------------------------------------ Ansichten */
 function setHeader(title, home) { $('#title').textContent = title; $('#btnHome').hidden = !home; }
-function render() { ({ home: viewHome, start: viewStart, round: viewRound, close: viewClose, history: viewHistory })[UI.view](); window.scrollTo(0, 0); }
+function render() { ({ home: viewHome, start: viewStart, round: viewRound, close: viewClose, done: viewDone, history: viewHistory, analysis: viewAnalysis })[UI.view](); window.scrollTo(0, 0); }
 function go(view, extra) { Object.assign(UI, { view }, extra || {}); render(); }
 $('#btnHome').onclick = () => go('home');
 
@@ -479,8 +501,10 @@ async function viewHome() {
       <button id="bImp">${HAS_FS ? 'Andere Excel-Datei einlesen' : 'Excel einlesen'}</button>
       <button id="bSave" ${S.konfig.length ? '' : 'disabled'}>Excel speichern</button>
       <button id="bHist" ${Object.keys(S.rundgaenge).length ? '' : 'disabled'}>Verlauf und PDF</button>
+      <button id="bAn" ${S.ablesungen.length ? '' : 'disabled'}>Auswertung</button>
     </div>
     <details class="card" style="margin-top:18px"><summary>Weitere Funktionen</summary>
+      <div class="field" style="margin-top:10px"><span>E-Mail-Empfänger nach dem Abschluss (mehrere mit Komma)</span><input type="text" id="fMailHome" value="${esc(S.settings.mailTo)}" inputmode="email" autocomplete="off"></div>
       <div class="row" style="margin-top:10px">
         ${HAS_FS && dirH ? '<button id="bDirOff" class="small">Ordner trennen</button>' : ''}
         <button id="bWipe" class="small danger">Daten auf diesem Gerät löschen</button>
@@ -496,7 +520,9 @@ async function viewHome() {
   on('bSave', async () => { await saveExcel(); render(); });
   on('bSaveNow', async () => { await saveExcel(); render(); });
   on('bHist', () => go('history'));
+  on('bAn', () => go('analysis'));
   on('bDirOff', async () => { await idbDel('dir'); render(); });
+  const mh = $('#fMailHome'); if (mh) mh.onchange = () => { S.settings.mailTo = mh.value.trim(); saveState(); toast('Empfänger gespeichert.'); };
   on('bWipe', async () => {
     if (!confirm('Alle Daten dieser App auf diesem Gerät löschen? Was nicht im Excel gespeichert ist, geht verloren.')) return;
     if (!confirm('Wirklich löschen?')) return;
@@ -521,61 +547,89 @@ async function viewHome() {
 }
 
 function viewStart() {
-  setHeader('Neuer Rundgang', true);
+  const edit = UI.editRid ? S.rundgaenge[UI.editRid] : null;
+  setHeader(edit ? 'Rundgang bearbeiten' : 'Neuer Rundgang', true);
   const app = $('#app'); const today = todayISO();
-  let art = S.settings.lastArt || 'Halbmonatlich';
+  let art = edit ? edit.art : (S.settings.lastArt || 'Halbmonatlich');
+  const datum0 = edit ? edit.datum : today, kuerzel0 = edit ? edit.kuerzel : S.settings.kuerzel;
   app.innerHTML = `
+    ${edit ? '<div class="banner info">Änderungen gelten für alle bereits erfassten Werte dieses Rundgangs. Die erfassten Stände bleiben erhalten.</div>' : ''}
     <div class="card">
       <div class="field"><span>Art der Ablesung</span>
         <div class="grid2">${['Halbmonatlich', 'Monatlich', 'Zwischenablesung'].map(a => `<label class="opt"><input type="radio" name="art" value="${a}" ${a === art ? 'checked' : ''}><span><b>${a}</b><br><span class="small muted">${a === 'Halbmonatlich' ? 'Mitte und Ende Monat (Saison)' : a === 'Monatlich' ? 'Ende Monat (ausserhalb der Saison)' : 'Einzelne Zähler bei einem Ereignis'}</span></span></label>`).join('')}</div></div>
       <div class="grid2">
-        <div class="field"><span>Ablesedatum</span><input type="date" id="fDatum" value="${today}" max="${today}"></div>
-        <div class="field"><span>Kürzel</span><input type="text" id="fKuerzel" value="${esc(S.settings.kuerzel)}" maxlength="10" autocomplete="off"></div>
+        <div class="field"><span>Ablesedatum</span><input type="date" id="fDatum" value="${datum0}" max="${today}"></div>
+        <div class="field"><span>Kürzel</span><input type="text" id="fKuerzel" value="${esc(kuerzel0)}" maxlength="10" autocomplete="off"></div>
       </div>
       <div class="field" id="perField"><span>Periode</span><select id="fPeriode"></select></div>
       <div id="dateWarn"></div>
       <div id="zwField" hidden>
-        <div class="field"><span>Grund (z.B. Beckenfüllung SB, Umstellung auf Netzwasser)</span><input type="text" id="fGrund"></div>
+        <div class="field"><span>Grund (z.B. Beckenfüllung SB, Umstellung auf Netzwasser)</span><input type="text" id="fGrund" value="${esc(edit && edit.grund || '')}"></div>
         <div class="field"><span>Zähler auswählen</span><div id="zwList"></div></div>
       </div>
     </div>
-    <div class="bottombar"><button id="bCancel">Abbrechen</button><button class="primary" id="bGo">Rundgang starten</button></div>`;
-  const zw = $('#zwList');
+    <div class="bottombar"><button id="bCancel">${edit ? 'Zurück zum Rundgang' : 'Abbrechen'}</button><button class="primary" id="bGo">${edit ? 'Änderungen übernehmen' : 'Rundgang starten'}</button></div>`;
+  const zw = $('#zwList'); const sel = new Set(edit && edit.ids || []);
   zw.innerHTML = blocksOf(readMeters()).map(b => `<h3>${esc(b)}</h3>` + readMeters().filter(k => k.Block === b).map(k =>
-    `<label class="opt" style="margin:6px 0"><input type="checkbox" value="${esc(k.ID)}"><span>${esc(k.Bezeichnung)} <span class="muted small">${esc(k.Zaehlernummer)}</span></span></label>`).join('')).join('');
+    `<label class="opt" style="margin:6px 0"><input type="checkbox" value="${esc(k.ID)}" ${sel.has(k.ID) ? 'checked' : ''}><span>${esc(k.Bezeichnung)} <span class="muted small">${esc(k.Zaehlernummer)}</span></span></label>`).join('')).join('');
+  let first = true;
   const upd = () => {
     art = app.querySelector('input[name=art]:checked').value; const d = $('#fDatum').value || today;
     $('#zwField').hidden = art !== 'Zwischenablesung'; $('#perField').hidden = art === 'Zwischenablesung';
     if (art !== 'Zwischenablesung') {
       const sug = suggestPeriod(art, d); const opts = periodOptions(art, d);
-      const cur = $('#fPeriode').value;
+      let cur = $('#fPeriode').value;
+      if (first && edit && edit.periode && !opts.find(o => o.label === edit.periode) && edit.soll) opts.push({ label: edit.periode, soll: edit.soll });
+      if (first && edit && edit.periode) cur = '|' + edit.periode;
+      first = false;
       $('#fPeriode').innerHTML = opts.map(o => `<option value="${o.soll}|${esc(o.label)}" ${(cur ? cur.endsWith('|' + o.label) : o.label === sug.label) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
       const [soll, label] = $('#fPeriode').value.split('|');
       const diff = daysBetween(soll, d);
-      const exists = Object.values(S.rundgaenge).find(r => r.periode === label && r.art === art);
+      const exists = Object.values(S.rundgaenge).find(r => r.periode === label && r.art === art && (!edit || r.id !== edit.id));
       $('#dateWarn').innerHTML = (Math.abs(diff) > DATE_TOL ? `<div class="banner warn">Das Ablesedatum liegt ${Math.abs(diff)} Tage ${diff > 0 ? 'nach' : 'vor'} dem Solldatum ${isoToCH(soll)}. Ablesen ist trotzdem möglich.</div>` : '')
         + (exists ? `<div class="banner warn">Für «${esc(label)}» gibt es bereits einen Rundgang (${isoToCH(exists.datum)}).</div>` : '');
-    } else $('#dateWarn').innerHTML = '';
+    } else { first = false; $('#dateWarn').innerHTML = ''; }
   };
   app.querySelectorAll('input[name=art]').forEach(r => r.onchange = () => { $('#fPeriode').value = ''; upd(); });
   $('#fDatum').onchange = () => { $('#fPeriode').value = ''; upd(); }; $('#fPeriode').onchange = upd; upd();
-  $('#bCancel').onclick = () => go('home');
+  $('#bCancel').onclick = () => { UI.editRid = null; edit ? go('round', { rid: edit.id }) : go('home'); };
   $('#bGo').onclick = () => {
     const datum = $('#fDatum').value; const kuerzel = $('#fKuerzel').value.trim();
     if (!datum) return alert('Bitte Ablesedatum wählen.');
     if (!kuerzel) return alert('Bitte Kürzel eingeben.');
-    const rg = { art, datum, kuerzel, status: 'offen', erstellt: nowStamp() };
+    const rg = edit || { status: 'offen', erstellt: nowStamp() };
+    rg.art = art; rg.datum = datum; rg.kuerzel = kuerzel;
     if (art === 'Zwischenablesung') {
       rg.grund = $('#fGrund').value.trim(); rg.ids = [...zw.querySelectorAll('input:checked')].map(i => i.value);
       if (!rg.grund) return alert('Bitte den Grund der Zwischenablesung angeben.');
       if (!rg.ids.length) return alert('Bitte mindestens einen Zähler auswählen.');
-      rg.periode = 'Zwischenablesung: ' + rg.grund;
-    } else { const [soll, label] = $('#fPeriode').value.split('|'); rg.periode = label; rg.soll = soll; }
-    const d = new Date(); rg.id = `R${datum.replace(/-/g, '')}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    S.rundgaenge[rg.id] = rg; S.settings.kuerzel = kuerzel; S.settings.lastArt = art === 'Zwischenablesung' ? S.settings.lastArt : art;
-    saveState(); navigator.storage && navigator.storage.persist && navigator.storage.persist();
-    go('round', { rid: rg.id, block: null });
+      rg.periode = 'Zwischenablesung: ' + rg.grund; delete rg.soll;
+    } else { const [soll, label] = $('#fPeriode').value.split('|'); rg.periode = label; rg.soll = soll; delete rg.ids; delete rg.grund; }
+    if (edit) {
+      // erfasste Werte nachführen; bei Zwischenablesung Werte nicht gewählter Zähler entfernen
+      if (art === 'Zwischenablesung') {
+        const drop = rowsOf(rg.id).filter(r => !rg.ids.includes(r.id) && (r.stand != null || r.status !== 'abgelesen'));
+        if (drop.length && !confirm(`${drop.length} erfasste Werte gehören zu Zählern, die nicht mehr ausgewählt sind. Diese Werte löschen?`)) return;
+        S.ablesungen = S.ablesungen.filter(r => r.rid !== rg.id || rg.ids.includes(r.id));
+      }
+      rowsOf(rg.id).forEach(r => { r.datum = datum; r.kuerzel = kuerzel; r.art = art; r.periode = rg.periode; });
+    } else {
+      const d = new Date(); rg.id = `R${datum.replace(/-/g, '')}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      S.rundgaenge[rg.id] = rg;
+    }
+    S.settings.kuerzel = kuerzel; if (art !== 'Zwischenablesung') S.settings.lastArt = art;
+    UI.editRid = null; saveState(); navigator.storage && navigator.storage.persist && navigator.storage.persist();
+    go('round', { rid: rg.id, block: edit ? UI.block : null });
   };
+}
+
+async function discardRound(rg) {
+  const n = rowsOf(rg.id).filter(r => r.stand != null || r.status !== 'abgelesen').length;
+  const ok = await modal(`<h2>Rundgang verwerfen?</h2><p>${esc(rg.periode)} · ${isoToCH(rg.datum)} · ${esc(rg.kuerzel)}</p>
+    <p><b>${n} erfasste Werte</b> werden gelöscht. Das lässt sich nicht rückgängig machen.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button data-x="no">Abbrechen</button><button class="primary" style="background:var(--err);border-color:var(--err)" data-x="ok">Ja, verwerfen</button></div>`);
+  if (!ok) return;
+  S.ablesungen = S.ablesungen.filter(r => r.rid !== rg.id); delete S.rundgaenge[rg.id]; saveState(); toast('Rundgang verworfen.'); go('home');
 }
 
 /* ---------- Rundgang erfassen */
@@ -586,7 +640,7 @@ function viewRound() {
   if (!UI.block || !blocks.includes(UI.block)) UI.block = blocks.find(b => ms.some(k => k.Block === b && rowState(rg, k) === 'leer')) || blocks[0];
   const app = $('#app');
   app.innerHTML = `<div class="tabs" id="tabs"></div>
-    <div class="row muted small" style="margin:4px 0 10px"><span>${esc(rg.art)} · Kürzel ${esc(rg.kuerzel)}</span><button class="small" id="bDate">Datum ändern</button></div>
+    <div class="row muted small" style="margin:4px 0 10px"><span>${esc(rg.art)} · Kürzel ${esc(rg.kuerzel)}</span><button class="small" id="bEdit">Rundgang bearbeiten</button><button class="small danger" id="bDiscard">Rundgang verwerfen</button></div>
     <div id="cards"></div>
     <div class="bottombar"><button id="bPrevB">← Block</button><button id="bNextB">Block →</button><button class="primary" id="bClose">Abschluss</button></div>`;
   const drawTabs = () => {
@@ -607,12 +661,8 @@ function viewRound() {
   $('#bPrevB').onclick = () => { if (bi() > 0) { UI.block = blocks[bi() - 1]; drawTabs(); drawCards(); window.scrollTo(0, 0); } };
   $('#bNextB').onclick = () => { if (bi() < blocks.length - 1) { UI.block = blocks[bi() + 1]; drawTabs(); drawCards(); window.scrollTo(0, 0); } else go('close'); };
   $('#bClose').onclick = () => go('close');
-  $('#bDate').onclick = async () => {
-    const html = `<h2>Ablesedatum ändern</h2><p class="muted">Für Nachträge. Gilt für alle Ablesungen dieses Rundgangs.</p><input type="date" id="mDate" value="${rg.datum}" max="${todayISO()}">
-      <div class="row" style="justify-content:flex-end;margin-top:14px"><button data-x="no">Abbrechen</button><button class="primary" data-x="ok">Übernehmen</button></div>`;
-    const p = modal(html); const inp = $('#mDate'); let val = rg.datum; inp.onchange = () => val = inp.value;
-    if (await p && val) { rg.datum = val; rowsOf(rg.id).forEach(r => r.datum = val); saveState(); render(); }
-  };
+  $('#bEdit').onclick = () => { UI.editRid = rg.id; go('start'); };
+  $('#bDiscard').onclick = () => discardRound(rg);
 }
 
 function meterCard(rg, k) {
@@ -749,20 +799,21 @@ function viewClose() {
     setTimeout(() => { const c = document.getElementById('m_' + k.ID); if (c) { c.scrollIntoView({ block: 'center' }); const i = $('input.val', c); i && i.focus(); } }, 50);
   });
   $('#bBack').onclick = () => go('round');
-  $('#bDel').onclick = () => {
-    if (!confirm('Diesen Rundgang mit allen erfassten Werten verwerfen?')) return;
-    S.ablesungen = S.ablesungen.filter(r => r.rid !== rg.id); delete S.rundgaenge[rg.id]; saveState(); go('home');
-  };
+  $('#bDel').onclick = () => discardRound(rg);
   $('#bFin').onclick = async () => {
-    if (pending.length && !confirm(`${pending.length} Warnung(en) sind noch nicht bestätigt. Trotzdem abschliessen?`)) return;
-    if (missing.length && !confirm(`${missing.length} Zähler sind nicht erfasst. Trotzdem abschliessen?`)) return;
+    const ok = await modal(`<h2>Rundgang abschliessen?</h2><p>${esc(rg.periode)} · ${isoToCH(rg.datum)} · ${esc(rg.kuerzel)}</p>
+      <ul><li>${p.done} von ${p.total} Zählern erfasst</li>
+      ${missing.length ? `<li><b>${missing.length} nicht erfasst</b>, werden als «nicht abgelesen» gespeichert</li>` : ''}
+      ${pending.length ? `<li><b>${pending.length} Warnung(en) nicht bestätigt</b></li>` : ''}</ul>
+      <p>Danach lassen sich die Werte in der App nicht mehr ändern (nur noch im Excel). Excel und PDF werden gespeichert.</p>
+      <div class="row" style="justify-content:flex-end;margin-top:14px"><button data-x="no">Zurück</button><button class="primary" data-x="ok">Ja, abschliessen</button></div>`);
+    if (!ok) return;
     missing.forEach(k => S.ablesungen.push({ rid: rg.id, id: k.ID, art: rg.art, periode: rg.periode, datum: rg.datum, status: 'nicht abgelesen', stand: null, zaehlernummer: k.Zaehlernummer, kuerzel: rg.kuerzel, bemerkung: '', bestaetigt: true, pruefung: '', meldung: '', zeit: '', erfasst: nowStamp() }));
     rowsOf(rg.id).forEach(r => { r.art = rg.art; r.periode = rg.periode; delete r.inputRaw; });
     rg.status = 'abgeschlossen'; rg.abgeschlossen = nowStamp(); saveState();
-    const ok = await saveExcel(true);
+    const saved = await saveExcel(true);
     await savePdf(rg.id);
-    toast(ok ? 'Rundgang abgeschlossen und gespeichert.' : 'Rundgang abgeschlossen. Excel bitte noch speichern!', 5000);
-    go('home');
+    go('done', { rid: rg.id, saved });
   };
 }
 
@@ -773,10 +824,71 @@ function viewHistory() {
   $('#app').innerHTML = `<div class="card"><table class="list"><tr><th>Datum</th><th>Rundgang</th><th>Werte</th><th></th></tr>
     ${list.map(rg => { const rows = rowsOf(rg.id); const n = rows.filter(r => r.stand != null).length;
       return `<tr><td>${isoToCH(rg.datum)}</td><td>${esc(rg.periode || rg.art)}<br><span class="small muted">${esc(rg.art)} · ${esc(rg.kuerzel || '')} · ${rg.status}</span></td><td class="num">${n}</td>
-        <td>${rg.status === 'offen' ? `<button class="small" data-o="${esc(rg.id)}">Öffnen</button>` : `<button class="small" data-p="${esc(rg.id)}">PDF</button>`}</td></tr>`; }).join('')}
+        <td>${rg.status === 'offen' ? `<button class="small" data-o="${esc(rg.id)}">Öffnen</button>` : `<button class="small" data-p="${esc(rg.id)}">PDF</button> <button class="small" data-m="${esc(rg.id)}">E-Mail</button>`}</td></tr>`; }).join('')}
     </table></div>`;
   $('#app').querySelectorAll('[data-p]').forEach(b => b.onclick = () => savePdf(b.dataset.p));
   $('#app').querySelectorAll('[data-o]').forEach(b => b.onclick = () => go('round', { rid: b.dataset.o, block: null }));
+  $('#app').querySelectorAll('[data-m]').forEach(b => b.onclick = () => sendMail(b.dataset.m));
+}
+
+
+/* ------------------------------------------------------------------ E-Mail */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+function readCount(rg) {
+  const ms = roundMeters(rg); const rows = ms.map(k => rowOf(rg.id, k.ID)).filter(Boolean);
+  return { total: ms.length, read: rows.filter(r => r.stand != null).length, missing: rows.filter(r => r.status === 'nicht abgelesen').length + ms.filter(k => !rowOf(rg.id, k.ID)).length };
+}
+function mailText(rg) {
+  const ms = roundMeters(rg); const c = readCount(rg);
+  const flagged = ms.filter(k => ['gelb', 'rot'].includes(rowState(rg, k))).map(k => `- ${k.ID} ${k.Bezeichnung}: ${rowOf(rg.id, k.ID).meldung}`);
+  const stat = ms.filter(k => rowState(rg, k) === 'status' && rowOf(rg.id, k.ID).status !== 'nicht abgelesen').map(k => `- ${k.ID} ${k.Bezeichnung}: ${rowOf(rg.id, k.ID).status}`);
+  const subject = `Zählerablesung Gartenbad St. Jakob – ${rg.periode} (${isoToCH(rg.datum)})`;
+  let body = `Zählerablesung Gartenbad St. Jakob\n${rg.art} · ${rg.periode}\nAblesedatum ${isoToCH(rg.datum)} · Kürzel ${rg.kuerzel}\n\n`
+    + `${c.read} von ${c.total} Zählern abgelesen` + (c.missing ? `, ${c.missing} nicht abgelesen` : '') + '.\n';
+  if (flagged.length) body += `\nHinweise der Prüfung:\n${flagged.slice(0, 15).join('\n')}${flagged.length > 15 ? '\n…' : ''}\n`;
+  if (stat.length) body += `\nNicht ablesbar / Störung:\n${stat.join('\n')}\n`;
+  return { subject, body };
+}
+function gmailUrl(to, subject, body) {
+  return 'https://mail.google.com/mail/?view=cm&fs=1' + (to ? '&to=' + encodeURIComponent(to) : '') + '&su=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+}
+/** Android: Teilen-Menü mit Anhängen (Gmail-App übernimmt die Dateien). Windows: Gmail im Browser, Dateien von Hand anhängen. */
+function sendMail(rid) {
+  const rg = S.rundgaenge[rid]; const { subject, body } = mailText(rg); const to = (S.settings.mailTo || '').trim();
+  if (IS_ANDROID && navigator.canShare) {
+    const xl = new File([buildWorkbook()], FILE_NAME, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const pdf = buildPdf(rid); const pf = new File([pdf.blob], pdf.name, { type: 'application/pdf' });
+    const data = { files: [xl, pf], title: subject, text: (to ? 'An: ' + to + '\n\n' : '') + body + '\nExcel und PDF im Anhang.' };
+    if (navigator.canShare(data)) {
+      navigator.share(data).catch(e => { if (e.name !== 'AbortError') alert('Teilen nicht möglich: ' + e.message); });
+      toast('Im Menü «Gmail» wählen.' + (to ? '' : ' Empfänger in der Mail eintragen.'), 5000);
+      return;
+    }
+  }
+  const pdfName = buildPdfName(rg);
+  const hint = HAS_FS ? `\n\nAnhänge (bitte anhängen): Ordner daten: ${FILE_NAME} und Protokolle/${pdfName}` : `\n\nAnhänge (bitte anhängen, im Download-Ordner): ${FILE_NAME} und ${pdfName}`;
+  const w = window.open(gmailUrl(to, subject, body + hint), '_blank');
+  if (!w) location.href = gmailUrl(to, subject, body + hint);
+}
+function buildPdfName(rg) { return safeName(`Zaehlerablesung_${rg.datum}_${(rg.periode || rg.art).replace(/^Zwischenablesung: /, 'Zwischen_')}`).slice(0, 80) + '.pdf'; }
+
+/* ---------- Nach dem Abschluss */
+function viewDone() {
+  const rg = S.rundgaenge[UI.rid]; if (!rg) return go('home');
+  setHeader('Rundgang abgeschlossen', true); const c = readCount(rg);
+  $('#app').innerHTML = `
+    <div class="card"><h2 style="margin-top:0">✓ ${esc(rg.periode)}</h2>
+      <p>${isoToCH(rg.datum)} · ${esc(rg.kuerzel)} · ${c.read} von ${c.total} abgelesen${c.missing ? `, ${c.missing} nicht abgelesen` : ''}</p>
+      <p>${UI.saved ? (HAS_FS ? 'Excel und PDF sind im Ordner gespeichert.' : 'Excel und PDF wurden heruntergeladen. Bitte die alte Excel-Datei mit der neuen ersetzen.') : '<b>Excel wurde nicht gespeichert.</b> Bitte auf der Übersicht «Excel speichern».'}</p></div>
+    <div class="card"><h3 style="margin-top:0">E-Mail senden</h3>
+      <div class="field"><span>Empfänger (mehrere mit Komma)</span><input type="text" id="fMailTo" value="${esc(S.settings.mailTo)}" inputmode="email" autocomplete="off"></div>
+      <p class="small muted">${IS_ANDROID ? 'Öffnet das Teilen-Menü mit Excel und PDF als Anhang. Dort «Gmail» wählen.' : 'Öffnet Gmail im Browser mit Betreff und Text. Excel und PDF bitte von Hand anhängen' + (HAS_FS ? ' (Ordner daten und daten/Protokolle).' : ' (Download-Ordner).')}</p>
+      <button class="primary" id="bMail">E-Mail senden</button></div>
+    <div class="bottombar"><button id="bPdf">PDF nochmals</button><button class="primary" id="bHome">Zur Übersicht</button></div>`;
+  $('#fMailTo').onchange = e => { S.settings.mailTo = e.target.value.trim(); saveState(); };
+  $('#bMail').onclick = () => { S.settings.mailTo = $('#fMailTo').value.trim(); saveState(); sendMail(rg.id); };
+  $('#bPdf').onclick = () => savePdf(rg.id);
+  $('#bHome').onclick = () => go('home');
 }
 
 /* ------------------------------------------------------------------ PDF */
@@ -819,7 +931,7 @@ function buildPdf(rid) {
   doc.setFontSize(10); doc.text('Visum: ______________________________     Datum: ______________', 14, y + 10);
   const n = doc.getNumberOfPages();
   for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(110); doc.text(`Zählererfassung Gartenbad St. Jakob · erstellt ${nowStamp()}`, 14, 204); doc.text(`Seite ${i} von ${n}`, W - 14, 204, { align: 'right' }); doc.setTextColor(0); }
-  const name = safeName(`Zaehlerablesung_${rg.datum}_${(rg.periode || rg.art).replace(/^Zwischenablesung: /, 'Zwischen_')}`).slice(0, 80) + '.pdf';
+  const name = buildPdfName(rg);
   return { blob: doc.output('blob'), name };
 }
 

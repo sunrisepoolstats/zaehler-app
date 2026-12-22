@@ -76,6 +76,16 @@ table.list td.num{text-align:right;font-variant-numeric:tabular-nums;white-space
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#22303a;color:#fff;padding:12px 18px;border-radius:10px;z-index:200;display:none;max-width:90vw}
 .checkrow{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:15px}
 .checkrow input{width:22px;height:22px}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0 12px}
+.grid4 .field{margin:6px 0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:12px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.tile .tval{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;margin:2px 0}
+.freelist{max-height:360px;overflow:auto}
+table.list.an th{font-size:14px;vertical-align:bottom;white-space:normal;min-width:110px}
+table.list.an th:first-child{min-width:90px}
+table.list.an td.pro{color:var(--ink)} table.list.an td.inc{color:var(--warn)} table.list.an td.muted{color:var(--mute)}
+table.list.an tr.sum td{font-weight:600;border-top:2px solid var(--ink)}
 @media (max-width:600px){ .meter .meta,.meter .body{margin-left:0} .inputline input.val{width:100%} }
 </style>
 </head>
@@ -90,6 +100,8 @@ table.list td.num{text-align:right;font-variant-numeric:tabular-nums;white-space
 <script src="lib/xlsx.full.min.js"></script>
 <script src="lib/jspdf.umd.min.js"></script>
 <script src="lib/jspdf.plugin.autotable.min.js"></script>
+<script src="lib/chart.umd.js"></script>
+<script src="auswertung.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
