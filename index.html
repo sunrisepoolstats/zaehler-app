@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zählererfassung Gartenbad St. Jakob</title>
+<meta name="theme-color" content="#1478a8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+:root{
+  --blue:#1478a8; --blue-l:#e6f3fa; --ink:#1b1f23; --mute:#5f6b75; --line:#d5dde3; --bg:#f4f6f8;
+  --ok:#1e8e3e; --ok-l:#e6f4ea; --warn:#b26a00; --warn-l:#fff4d6; --err:#c5221f; --err-l:#fde8e7; --info-l:#eef1f4;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+header.top{position:sticky;top:0;z-index:20;background:var(--blue);color:#fff;padding:10px 16px;display:flex;align-items:center;gap:12px}
+header.top h1{font-size:18px;margin:0;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header.top button{background:rgba(255,255,255,.15);color:#fff;border:0;border-radius:8px;padding:8px 12px;font-size:15px}
+main{max-width:1000px;margin:0 auto;padding:16px 16px 120px}
+h2{font-size:20px;margin:18px 0 10px}
+h3{font-size:17px;margin:14px 0 8px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 12px}
+.muted{color:var(--mute)} .small{font-size:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+button,.btn{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:10px;padding:12px 16px;min-height:48px;cursor:pointer}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button.danger{color:var(--err);border-color:#f0b7b5}
+button.small{min-height:38px;padding:6px 12px;font-size:15px}
+button:disabled{opacity:.45;cursor:default}
+button.big{width:100%;font-size:19px;min-height:64px}
+label.opt{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff;cursor:pointer}
+label.opt input{width:22px;height:22px}
+input[type=text],input[type=date],select,textarea{font:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff;width:100%}
+textarea{min-height:44px;resize:vertical}
+.field{margin:10px 0} .field>span{display:block;font-size:14px;color:var(--mute);margin-bottom:4px}
+.banner{border-radius:10px;padding:12px 14px;margin:0 0 12px}
+.banner.warn{background:var(--warn-l);border:1px solid #f1d38a}
+.banner.err{background:var(--err-l);border:1px solid #f0b7b5}
+.banner.info{background:var(--blue-l);border:1px solid #b9dcef}
+.tabs{display:flex;gap:6px;overflow-x:auto;position:sticky;top:52px;z-index:10;background:var(--bg);padding:8px 0}
+.tabs button{white-space:nowrap;min-height:44px;padding:8px 14px}
+.tabs button.act{background:var(--blue);color:#fff;border-color:var(--blue)}
+.tabs .cnt{font-size:13px;opacity:.8;margin-left:6px}
+.meter{border-left:6px solid var(--line)}
+.meter.lvl-ok{border-left-color:var(--ok)} .meter.lvl-gelb{border-left-color:#e7a400} .meter.lvl-rot{border-left-color:var(--err)} .meter.lvl-status{border-left-color:#8a96a0}
+.meter .head{display:flex;gap:10px;align-items:baseline}
+.meter .pos{font-size:13px;color:var(--mute);min-width:44px}
+.meter .name{font-weight:600;font-size:18px;flex:1}
+.meter .meta{font-size:14px;color:var(--mute);margin:2px 0 8px 54px}
+.meter .body{margin-left:54px}
+.inputline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.inputline input.val{font-size:24px;font-variant-numeric:tabular-nums;width:240px;padding:10px 12px;border:2px solid var(--line);border-radius:10px;text-align:right}
+.inputline input.val:focus{outline:none;border-color:var(--blue)}
+.fmt{font-family:ui-monospace,Consolas,monospace;font-size:15px;color:var(--mute)}
+.prev{font-size:14px;color:var(--mute)}
+.msgs{margin:8px 0 0;padding:0;list-style:none}
+.msgs li{border-radius:8px;padding:6px 10px;margin:4px 0;font-size:15px}
+.msgs li.ok{background:var(--ok-l)} .msgs li.gelb{background:var(--warn-l)} .msgs li.rot{background:var(--err-l)} .msgs li.info{background:var(--info-l)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:600}
+.badge.ok{background:var(--ok-l);color:var(--ok)} .badge.gelb{background:var(--warn-l);color:var(--warn)} .badge.rot{background:var(--err-l);color:var(--err)} .badge.grau{background:var(--info-l);color:var(--mute)}
+.wechsel{background:var(--info-l);border-radius:10px;padding:10px;margin-top:8px}
+.wechsel input{max-width:220px}
+.bottombar{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;justify-content:center;z-index:30}
+.bottombar button{flex:1;max-width:320px}
+table.list{width:100%;border-collapse:collapse;font-size:15px}
+table.list td,table.list th{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
+table.list td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;z-index:100;padding:16px}
+.modal{background:#fff;border-radius:14px;max-width:680px;width:100%;max-height:88vh;overflow:auto;padding:18px 20px}
+.modal h2{margin-top:0}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#22303a;color:#fff;padding:12px 18px;border-radius:10px;z-index:200;display:none;max-width:90vw}
+.checkrow{display:flex;align-items:center;gap:10px;margin-top:8px;font-size:15px}
+.checkrow input{width:22px;height:22px}
+@media (max-width:600px){ .meter .meta,.meter .body{margin-left:0} .inputline input.val{width:100%} }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Zählererfassung Gartenbad St. Jakob</h1>
+  <button id="btnHome" hidden>Übersicht</button>
+</header>
+<main id="app"><p class="muted">Lade …</p></main>
+<div id="toast"></div>
+<noscript>Diese App braucht JavaScript.</noscript>
+<script src="lib/xlsx.full.min.js"></script>
+<script src="lib/jspdf.umd.min.js"></script>
+<script src="lib/jspdf.plugin.autotable.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
